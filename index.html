@@ -64,6 +64,10 @@ ul.entries{list-style:none;margin:0;padding:0}
 .e .b:active{background:var(--wash2)}
 .e .t{flex:1;min-width:0;padding-top:3px;line-height:1.4;word-break:break-word}
 .e .tm{font:600 12px var(--sans);color:var(--blue);margin-right:6px}
+.e .grip{flex:none;width:28px;height:30px;display:flex;align-items:center;justify-content:center;color:var(--muted);opacity:.55;touch-action:none;-webkit-user-select:none;user-select:none;cursor:grab}
+.e .grip svg{width:16px;height:16px}
+.e.dragging{position:relative;z-index:5;background:var(--card);box-shadow:0 8px 24px rgba(0,0,0,.18);border-radius:10px;border-bottom-color:transparent}
+body.dragging-list,body.dragging-list *{-webkit-user-select:none;user-select:none}
 .e .more{flex:none;border:0;background:none;color:var(--muted);width:30px;height:30px;border-radius:8px;font-size:18px}
 .e.done .mt{text-decoration:line-through;color:var(--muted)}
 .e .prog{font:600 11.5px var(--sans);color:var(--muted);background:var(--wash);border-radius:8px;padding:1px 6px;margin-left:6px;vertical-align:1px}
@@ -520,7 +524,7 @@ function entriesCard(key,title){
   const open=list.filter(e=>e.type==='task'&&!e.done&&!e.migrated).length;
   let h=`<div class="card"><h3>${title}<span>${open?open+' à faire':''}</span></h3>`;
   if(!list.length)h+=`<div class="empty">Rien pour l’instant.</div>`;
-  else h+='<ul class="entries">'+list.map(e=>`<li class="e ${e.type} ${e.done?'done':''} ${e.migrated?'mig':''}"><button class="b" data-act="toggle" data-key="${key}" data-id="${e.id}" aria-label="Cocher">${glyph(e)}</button><div class="t">${e.time?`<span class="tm">${esc(e.time)}</span>`:''}${e.type==='rdv'?'<span class="tag">RDV</span>':''}<span class="mt">${esc(e.text)}</span>${e.sub&&e.sub.length?`<span class="prog">${e.sub.filter(x=>x.done).length}/${e.sub.length}</span>`:''}${e.place?`<span class="pl">📍 ${esc(e.place)}</span>`:''}${subHTML(key,e)}</div><button class="more" data-act="emenu" data-key="${key}" data-id="${e.id}" aria-label="Options">⋯</button></li>`).join('')+'</ul>';
+  else h+=`<ul class="entries" data-key="${key}">`+list.map(e=>`<li data-id="${e.id}" class="e ${e.type} ${e.done?'done':''} ${e.migrated?'mig':''}"><button class="b" data-act="toggle" data-key="${key}" data-id="${e.id}" aria-label="Cocher">${glyph(e)}</button><div class="t">${e.time?`<span class="tm">${esc(e.time)}</span>`:''}${e.type==='rdv'?'<span class="tag">RDV</span>':''}<span class="mt">${esc(e.text)}</span>${e.sub&&e.sub.length?`<span class="prog">${e.sub.filter(x=>x.done).length}/${e.sub.length}</span>`:''}${e.place?`<span class="pl">📍 ${esc(e.place)}</span>`:''}${subHTML(key,e)}</div>${list.length>1?'<span class="grip" aria-label="Déplacer"><svg viewBox="0 0 16 16" fill="currentColor"><circle cx="5" cy="3" r="1.4"/><circle cx="11" cy="3" r="1.4"/><circle cx="5" cy="8" r="1.4"/><circle cx="11" cy="8" r="1.4"/><circle cx="5" cy="13" r="1.4"/><circle cx="11" cy="13" r="1.4"/></svg></span>':''}<button class="more" data-act="emenu" data-key="${key}" data-id="${e.id}" aria-label="Options">⋯</button></li>`).join('')+'</ul>';
   h+=`<form class="addrow" data-form="add" data-key="${key}"><div class="types">${['task','rdv','event','note'].map(t=>`<button type="button" class="chip ${U.addType===t?'on':''}" data-act="atype" data-t="${t}">${GLYPH[t]} ${TLABEL[t]}</button>`).join('')}</div><div class="inrow"><input name="text" id="addInput" placeholder="${PH[U.addType]}" autocomplete="off" enterkeyhint="done">${TIMED(U.addType)?'<input name="time" type="time" class="time" aria-label="Heure">':''}<button class="add" aria-label="Ajouter">+</button></div></form></div>`;
   return h;
 }
@@ -1377,6 +1381,55 @@ function stageImport(txt){
 const parseAmt=v=>{const n=parseFloat(String(v).replace(/\s/g,'').replace('€','').replace(',','.'));return isFinite(n)?Math.round(n*100)/100:NaN};
 
 /* ---------- events ---------- */
+/* ---------- Réordonner les entrées (glisser la poignée) ---------- */
+(()=>{
+  let D=null;
+  const finish=()=>{
+    if(!D)return;const {li,ul,key}=D;D=null;
+    li.classList.remove('dragging');li.style.transform='';document.body.classList.remove('dragging-list');cancelAnimationFrame(scrollRaf);
+    const ids=[...ul.children].map(x=>x.dataset.id),list=S.entries[key]||[];
+    const next=ids.map(id=>list.find(e=>String(e.id)===id)).filter(Boolean);
+    if(next.length===list.length&&next.some((e,i)=>e!==list[i])){S.entries[key]=next;save()}
+    render();
+  };
+  let scrollRaf=0,lastY=0;
+  const place=y=>{
+    const {li,ul,grab}=D;
+    // déplacer dans la liste selon le doigt
+    let moved=true;
+    while(moved){moved=false;
+      const prev=li.previousElementSibling,next=li.nextElementSibling;
+      if(prev){const r=prev.getBoundingClientRect();if(y<r.top+r.height/2){ul.insertBefore(li,prev);moved=true;continue}}
+      if(next){const r=next.getBoundingClientRect();if(y>r.top+r.height/2){ul.insertBefore(next,li);moved=true}}
+    }
+    li.style.transform='';const base=li.getBoundingClientRect().top;
+    const ur=ul.getBoundingClientRect(),lr=li.getBoundingClientRect();
+    let off=y-grab-base;off=Math.max(ur.top-lr.top-4,Math.min(ur.bottom-lr.bottom+4,off));
+    li.style.transform=`translateY(${off}px)`;
+  };
+  const autoScroll=()=>{
+    if(!D)return;const m=70,h=innerHeight;let v=0;
+    if(lastY<m)v=-Math.ceil((m-lastY)/6);else if(lastY>h-m-70)v=Math.ceil((lastY-(h-m-70))/6);
+    if(v){scrollBy(0,v);place(lastY)}
+    scrollRaf=requestAnimationFrame(autoScroll);
+  };
+  document.addEventListener('pointerdown',ev=>{
+    const g=ev.target.closest('.grip');if(!g)return;
+    const li=g.closest('li.e'),ul=li&&li.closest('ul.entries');if(!ul)return;
+    ev.preventDefault();
+    const r=li.getBoundingClientRect();
+    D={li,ul,key:ul.dataset.key,grab:ev.clientY-r.top,id:ev.pointerId};lastY=ev.clientY;
+    try{g.setPointerCapture(ev.pointerId)}catch(e){}
+    li.classList.add('dragging');document.body.classList.add('dragging-list');
+    if(navigator.vibrate)try{navigator.vibrate(10)}catch(e){}
+    scrollRaf=requestAnimationFrame(autoScroll);
+  });
+  document.addEventListener('pointermove',ev=>{if(!D||ev.pointerId!==D.id)return;ev.preventDefault();lastY=ev.clientY;place(ev.clientY)},{passive:false});
+  document.addEventListener('touchmove',ev=>{if(D)ev.preventDefault()},{passive:false});
+  document.addEventListener('pointerup',ev=>{if(D&&ev.pointerId===D.id)finish()});
+  document.addEventListener('pointercancel',ev=>{if(D&&ev.pointerId===D.id)finish()});
+})();
+
 document.addEventListener('click',ev=>{
   const el=ev.target.closest('[data-act]');if(!el)return;
   const a=el.dataset.act,ds=el.dataset;
